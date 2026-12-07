@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -108,6 +108,7 @@
     background: var(--bg);
     border-top: 1px solid var(--line);
     padding-bottom: env(safe-area-inset-bottom);
+    transform: translateY(calc(-1 * var(--keyboard, 0px)));
   }
   #entry { display: flex; align-items: center; gap: 4px; padding-top: 8px; padding-bottom: 8px; }
   #title { flex: 1; min-width: 0; height: 44px; outline: none; }
@@ -348,6 +349,19 @@ document.getElementById('lists').addEventListener('submit', e => {
   editing = null;
   commit();
 });
+
+// Fallback for browsers that ignore interactive-widget: lift the bar above the keyboard,
+// which only shrinks the visual viewport and leaves the sticky bar under it.
+function fitKeyboard() {
+  const vv = window.visualViewport;
+  const covered = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  document.getElementById('entry-bar').style.setProperty('--keyboard', `${covered}px`);
+}
+
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fitKeyboard);
+  visualViewport.addEventListener('scroll', fitKeyboard);
+}
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && editing === null) render();
