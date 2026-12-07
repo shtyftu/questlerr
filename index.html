@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Questlerr">
+<title>Questlerr</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fafafa;
+    --fg: #1a1a1a;
+    --muted: #8c8c8c;
+    --line: #e6e6e6;
+    --accent: #c2410c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121212;
+      --fg: #ececec;
+      --muted: #7a7a7a;
+      --line: #2a2a2a;
+      --accent: #fb923c;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.4 system-ui, -apple-system, sans-serif;
+  }
+  main, #entry {
+    width: 100%;
+    max-width: 480px;
+    margin: 0 auto;
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  main {
+    flex: 1;
+    padding-top: max(16px, env(safe-area-inset-top));
+    padding-bottom: 24px;
+  }
+  h2 {
+    margin: 24px 0 4px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    color: var(--muted);
+  }
+  h2:first-child { margin-top: 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    border-bottom: 1px solid var(--line);
+  }
+  button, input {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    margin: 0;
+  }
+  button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .row {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+  }
+  .title { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px 0; }
+  .meta { flex: none; font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .mark { flex: none; color: var(--muted); }
+  .icon { flex: none; width: 40px; height: 44px; color: var(--muted); font-size: 18px; }
+  .icon:hover, .icon:focus-visible { color: var(--fg); }
+  .later .title { color: var(--muted); }
+  .overdue .meta { color: var(--accent); }
+  .every { flex: none; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .every input {
+    width: 3.5em;
+    padding: 4px 6px;
+    font-size: 16px;
+    text-align: center;
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  #empty { margin: 30vh 0 0; text-align: center; color: var(--muted); }
+  #entry-bar {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  #entry { display: flex; align-items: center; gap: 4px; padding-top: 8px; padding-bottom: 8px; }
+  #title { flex: 1; min-width: 0; height: 44px; outline: none; }
+  #title::placeholder { color: var(--muted); }
+  #entry .icon { font-size: 20px; }
+  #entry .icon[type=submit] { color: var(--fg); }
+</style>
+</head>
+<body>
+<main id="lists">
+  <h2 id="tasks-head">ЗАДАЧИ</h2>
+  <ul id="tasks"></ul>
+  <h2 id="events-head">ЖУРНАЛ</h2>
+  <ul id="events"></ul>
+  <p id="empty">Запишите, что вы сделали</p>
+</main>
+<div id="entry-bar">
+  <form id="entry" autocomplete="off">
+    <input id="title" list="titles" placeholder="Что сделано?" enterkeyhint="done" aria-label="Название">
+    <datalist id="titles"></datalist>
+    <button class="icon" type="submit" title="Сделано" aria-label="Сделано">✓</button>
+    <button class="icon" type="button" id="add-task" title="В задачи" aria-label="В задачи">+</button>
+  </form>
+</div>
+<script>
+const KEY = 'questlerr';
+const DAY_MS = 864e5;
+const JOURNAL_LIMIT = 50;
+const DEFAULT_EVERY = 7;
+
+let state = load();
+let editing = null;
+
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY)) || {};
+    return { events: saved.events || [], tasks: saved.tasks || [] };
+  } catch {
+    return { events: [], tasks: [] };
+  }
+}
+
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(state));
+}
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function norm(title) {
+  return title.trim().toLowerCase();
+}
+
+function dayStart(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function daysBetween(from, to) {
+  return Math.round((dayStart(to) - dayStart(from)) / DAY_MS);
+}
+
+function eventsOf(title) {
+  const key = norm(title);
+  return state.events.filter(e => norm(e.title) === key);
+}
+
+function taskOf(title) {
+  const key = norm(title);
+  return state.tasks.find(t => norm(t.title) === key);
+}
+
+function lastDone(title) {
+  const times = eventsOf(title).map(e => e.at).sort();
+  return times.length ? new Date(times[times.length - 1]) : null;
+}
+
+function dueInDays(task) {
+  if (!task.every) return 0;
+  const last = lastDone(task.title);
+  return last ? task.every - daysBetween(last, new Date()) : 0;
+}
+
+function suggestEvery(title) {
+  const times = eventsOf(title).map(e => e.at).sort();
+  if (times.length < 2) return DEFAULT_EVERY;
+  const span = daysBetween(new Date(times[0]), new Date(times[times.length - 1]));
+  return Math.max(1, Math.round(span / (times.length - 1)));
+}
+
+function logEvent(title) {
+  state.events.push({ id: uid(), title: title.trim(), at: new Date().toISOString() });
+  const task = taskOf(title);
+  if (task && !task.every) state.tasks = state.tasks.filter(t => t !== task);
+}
+
+function addTask(title) {
+  if (!taskOf(title)) state.tasks.push({ id: uid(), title: title.trim(), every: null });
+}
+
+function makeRegular(title, every) {
+  const task = taskOf(title);
+  if (task) task.every = every;
+  else state.tasks.push({ id: uid(), title: title.trim(), every });
+}
+
+function el(tag, props, ...children) {
+  const node = document.createElement(tag);
+  const { dataset, ...rest } = props || {};
+  Object.assign(node, rest);
+  Object.assign(node.dataset, dataset || {});
+  node.append(...children);
+  return node;
+}
+
+function iconButton(action, id, text, label) {
+  return el('button', { className: 'icon', type: 'button', title: label, ariaLabel: label, dataset: { action, id } }, text);
+}
+
+function dueLabel(task, due) {
+  if (!task.every) return '';
+  const when = due < 0 ? `просрочено ${-due} дн.` : due === 0 ? 'сегодня' : `через ${due} дн.`;
+  return `↻ ${task.every} дн. · ${when}`;
+}
+
+function agoLabel(at) {
+  const days = daysBetween(new Date(at), new Date());
+  return days <= 0 ? 'сегодня' : days === 1 ? 'вчера' : `${days} дн. назад`;
+}
+
+function taskRow({ task, due }) {
+  const row = el('button', { className: 'row', type: 'button', dataset: { action: 'complete', id: task.id } },
+    el('span', { className: 'mark' }, '○'),
+    el('span', { className: 'title' }, task.title),
+    el('span', { className: 'meta' }, dueLabel(task, due)));
+  const cls = due > 0 ? 'later' : due < 0 ? 'overdue' : '';
+  return el('li', { className: cls }, row, iconButton('drop-task', task.id, '×', 'Удалить задачу'));
+}
+
+function eventRow(event) {
+  const title = el('span', { className: 'title' }, event.title);
+  if (editing === event.id) {
+    const input = el('input', { type: 'number', min: 1, required: true, inputMode: 'numeric', value: suggestEvery(event.title), ariaLabel: 'Интервал в днях' });
+    const form = el('form', { className: 'every', dataset: { id: event.id } },
+      'каждые', input, 'дн.',
+      el('button', { className: 'icon', type: 'submit', title: 'Сохранить', ariaLabel: 'Сохранить' }, '✓'),
+      iconButton('cancel', event.id, '×', 'Отмена'));
+    return el('li', null, title, form);
+  }
+  const task = taskOf(event.title);
+  const li = el('li', null, title, el('span', { className: 'meta' }, agoLabel(event.at)));
+  if (!task || !task.every) li.append(iconButton('repeat', event.id, '↻', 'Сделать регулярным'));
+  li.append(iconButton('drop-event', event.id, '×', 'Удалить запись'));
+  return li;
+}
+
+function taskOrder(due, task) {
+  return due > 0 ? 2 : task.every ? 0 : 1;
+}
+
+function render() {
+  const tasks = state.tasks
+    .map(task => ({ task, due: dueInDays(task) }))
+    .sort((a, b) => taskOrder(a.due, a.task) - taskOrder(b.due, b.task) || a.due - b.due);
+  const events = [...state.events]
+    .reverse()
+    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
+    .slice(0, JOURNAL_LIMIT);
+
+  document.getElementById('tasks').replaceChildren(...tasks.map(taskRow));
+  document.getElementById('events').replaceChildren(...events.map(eventRow));
+  document.getElementById('tasks-head').hidden = !tasks.length;
+  document.getElementById('events-head').hidden = !events.length;
+  document.getElementById('empty').hidden = tasks.length > 0 || events.length > 0;
+
+  const titles = new Map([...state.events, ...state.tasks].map(x => [norm(x.title), x.title]));
+  document.getElementById('titles').replaceChildren(...[...titles.values()].map(value => el('option', { value })));
+
+  const everyInput = document.querySelector('.every input');
+  if (everyInput) {
+    everyInput.focus();
+    everyInput.select();
+  }
+}
+
+function commit() {
+  save();
+  render();
+}
+
+function takeTitle() {
+  const input = document.getElementById('title');
+  const title = input.value.trim();
+  input.value = '';
+  return title;
+}
+
+document.getElementById('entry').addEventListener('submit', e => {
+  e.preventDefault();
+  const title = takeTitle();
+  if (!title) return;
+  logEvent(title);
+  commit();
+});
+
+document.getElementById('add-task').addEventListener('click', () => {
+  const title = takeTitle();
+  if (!title) return;
+  addTask(title);
+  commit();
+});
+
+document.getElementById('lists').addEventListener('click', e => {
+  const button = e.target.closest('[data-action]');
+  if (!button) return;
+  const { action, id } = button.dataset;
+  if (action === 'complete') {
+    const task = state.tasks.find(t => t.id === id);
+    if (task) logEvent(task.title);
+  } else if (action === 'drop-task') {
+    state.tasks = state.tasks.filter(t => t.id !== id);
+  } else if (action === 'drop-event') {
+    state.events = state.events.filter(ev => ev.id !== id);
+  } else if (action === 'repeat') {
+    editing = id;
+  } else if (action === 'cancel') {
+    editing = null;
+  }
+  commit();
+});
+
+document.getElementById('lists').addEventListener('submit', e => {
+  e.preventDefault();
+  const event = state.events.find(ev => ev.id === e.target.dataset.id);
+  const every = parseInt(e.target.querySelector('input').value, 10);
+  if (!event || !(every >= 1)) return;
+  makeRegular(event.title, every);
+  editing = null;
+  commit();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && editing === null) render();
+});
+
+render();
+</script>
+</body>
+</html>
