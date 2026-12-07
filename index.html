@@ -38,7 +38,7 @@
     color: var(--fg);
     font: 16px/1.4 system-ui, -apple-system, sans-serif;
   }
-  main, #entry {
+  main, #entry, #history {
     width: 100%;
     max-width: 480px;
     margin: 0 auto;
@@ -58,6 +58,11 @@
     color: var(--muted);
   }
   h2:first-child { margin-top: 8px; }
+  #tasks-head { display: flex; align-items: center; justify-content: space-between; }
+  #tasks-head .icon { height: 32px; font-size: 20px; }
+  .new-task { flex: 1; min-width: 0; display: flex; align-items: center; }
+  .new-task input { flex: 1; min-width: 0; height: 44px; outline: none; }
+  .new-task input::placeholder { color: var(--muted); }
   ul { list-style: none; margin: 0; padding: 0; }
   li {
     display: flex;
@@ -110,6 +115,11 @@
     padding-bottom: env(safe-area-inset-bottom);
     transform: translateY(calc(-1 * var(--keyboard, 0px)));
   }
+  #history { display: flex; align-items: center; padding-top: 4px; }
+  #history[hidden] { display: none; }
+  #history-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #history .icon { height: 36px; font-size: 20px; }
+  #history .icon:disabled { opacity: .35; color: var(--muted); cursor: default; }
   #entry { display: flex; align-items: center; gap: 4px; padding-top: 8px; padding-bottom: 8px; }
   #title { flex: 1; min-width: 0; height: 44px; outline: none; }
   #title::placeholder { color: var(--muted); }
@@ -119,18 +129,22 @@
 </head>
 <body>
 <main id="lists">
-  <h2 id="tasks-head">ЗАДАЧИ</h2>
+  <h2 id="tasks-head">ЗАДАЧИ<button class="icon" type="button" id="add-task" data-action="add-task" title="Новая задача" aria-label="Новая задача">+</button></h2>
   <ul id="tasks"></ul>
   <h2 id="events-head">ЖУРНАЛ</h2>
   <ul id="events"></ul>
   <p id="empty">Запишите, что вы сделали</p>
 </main>
 <div id="entry-bar">
+  <div id="history" hidden>
+    <span id="history-label" class="meta" aria-live="polite"></span>
+    <button class="icon" type="button" id="undo" title="Отменить" aria-label="Отменить">↶</button>
+    <button class="icon" type="button" id="redo" title="Вернуть" aria-label="Вернуть">↷</button>
+  </div>
   <form id="entry" autocomplete="off">
     <input id="title" list="titles" placeholder="Что сделано?" enterkeyhint="done" aria-label="Название">
     <datalist id="titles"></datalist>
     <button class="icon" type="submit" title="Сделано" aria-label="Сделано">✓</button>
-    <button class="icon" type="button" id="add-task" title="В задачи" aria-label="В задачи">+</button>
   </form>
 </div>
 <script>
@@ -138,9 +152,15 @@ const KEY = 'questlerr';
 const DAY_MS = 864e5;
 const JOURNAL_LIMIT = 50;
 const DEFAULT_EVERY = 7;
+const HISTORY_KEY = 'questlerr-history';
+const HISTORY_LIMIT = 100;
 
 let state = load();
+let saved = JSON.stringify(state);
+let { undo: undoStack, redo: redoStack } = loadHistory();
+let notice = undoStack.length ? undoStack[undoStack.length - 1].label : '';
 let editing = null;
+let adding = false;
 
 function load() {
   try {
@@ -151,8 +171,47 @@ function load() {
   }
 }
 
+function loadHistory() {
+  try {
+    const history = JSON.parse(localStorage.getItem(HISTORY_KEY)) || {};
+    return { undo: history.undo || [], redo: history.redo || [] };
+  } catch {
+    return { undo: [], redo: [] };
+  }
+}
+
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(KEY, saved);
+  } catch {
+    // History snapshots must never cost the data itself its place in the quota.
+    localStorage.removeItem(HISTORY_KEY);
+    localStorage.setItem(KEY, saved);
+  }
+  saveHistory();
+}
+
+function saveHistory() {
+  for (;;) {
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify({ undo: undoStack, redo: redoStack }));
+      return;
+    } catch {
+      if (!undoStack.length && !redoStack.length) return;
+      if (undoStack.length) undoStack.splice(0, Math.ceil(undoStack.length / 2));
+      else redoStack = [];
+    }
+  }
+}
+
+function travel(from, to, prefix) {
+  const step = from.pop();
+  if (!step) return;
+  to.push({ label: step.label, state: saved });
+  state = JSON.parse(step.state);
+  notice = prefix + step.label;
+  editing = null;
+  commit();
 }
 
 function uid() {
@@ -259,10 +318,22 @@ function eventRow(event) {
     return el('li', null, title, form);
   }
   const task = taskOf(event.title);
-  const li = el('li', null, title, el('span', { className: 'meta' }, agoLabel(event.at)));
+  const li = el('li', null, title);
   if (!task || !task.every) li.append(iconButton('repeat', event.id, '↻', 'Сделать регулярным'));
-  li.append(iconButton('drop-event', event.id, '×', 'Удалить запись'));
+  li.append(el('span', { className: 'meta' }, agoLabel(event.at)),
+    iconButton('redo', event.id, '✓', 'Сделано ещё раз'),
+    iconButton('drop-event', event.id, '×', 'Удалить запись'));
   return li;
+}
+
+function newTaskRow() {
+  const input = el('input', { required: true, placeholder: 'Новая задача', enterKeyHint: 'done', ariaLabel: 'Название задачи' });
+  input.setAttribute('list', 'titles');
+  const form = el('form', { className: 'new-task', autocomplete: 'off' },
+    input,
+    el('button', { className: 'icon', type: 'submit', title: 'Добавить', ariaLabel: 'Добавить' }, '✓'),
+    iconButton('cancel-task', '', '×', 'Отмена'));
+  return el('li', null, form);
 }
 
 function taskOrder(due, task) {
@@ -278,23 +349,37 @@ function render() {
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
     .slice(0, JOURNAL_LIMIT);
 
-  document.getElementById('tasks').replaceChildren(...tasks.map(taskRow));
+  const taskRows = tasks.map(taskRow);
+  if (adding) taskRows.unshift(newTaskRow());
+  document.getElementById('tasks').replaceChildren(...taskRows);
   document.getElementById('events').replaceChildren(...events.map(eventRow));
-  document.getElementById('tasks-head').hidden = !tasks.length;
   document.getElementById('events-head').hidden = !events.length;
   document.getElementById('empty').hidden = tasks.length > 0 || events.length > 0;
 
   const titles = new Map([...state.events, ...state.tasks].map(x => [norm(x.title), x.title]));
   document.getElementById('titles').replaceChildren(...[...titles.values()].map(value => el('option', { value })));
 
-  const everyInput = document.querySelector('.every input');
-  if (everyInput) {
-    everyInput.focus();
-    everyInput.select();
+  document.getElementById('history').hidden = !undoStack.length && !redoStack.length;
+  document.getElementById('history-label').textContent = notice;
+  document.getElementById('undo').disabled = !undoStack.length;
+  document.getElementById('redo').disabled = !redoStack.length;
+
+  const openInput = document.querySelector('.new-task input, .every input');
+  if (openInput) {
+    openInput.focus();
+    openInput.select();
   }
 }
 
-function commit() {
+function commit(label) {
+  const next = JSON.stringify(state);
+  if (label && next !== saved) {
+    undoStack.push({ label, state: saved });
+    if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+    redoStack = [];
+    notice = label;
+  }
+  saved = next;
   save();
   render();
 }
@@ -311,43 +396,76 @@ document.getElementById('entry').addEventListener('submit', e => {
   const title = takeTitle();
   if (!title) return;
   logEvent(title);
-  commit();
+  commit(`Сделано: ${title}`);
 });
 
-document.getElementById('add-task').addEventListener('click', () => {
-  const title = takeTitle();
-  if (!title) return;
-  addTask(title);
-  commit();
-});
+// Same as for the add-task button: a tap must not close the keyboard and shift the bar away.
+document.getElementById('history').addEventListener('mousedown', e => e.preventDefault());
+document.getElementById('undo').addEventListener('click', () => travel(undoStack, redoStack, 'Отменено · '));
+document.getElementById('redo').addEventListener('click', () => travel(redoStack, undoStack, ''));
+
+// Keep the keyboard open while focus moves to the new task input, so the tap is not lost to the layout shift.
+document.getElementById('add-task').addEventListener('mousedown', e => e.preventDefault());
 
 document.getElementById('lists').addEventListener('click', e => {
   const button = e.target.closest('[data-action]');
   if (!button) return;
   const { action, id } = button.dataset;
+  const task = state.tasks.find(t => t.id === id);
+  const event = state.events.find(ev => ev.id === id);
+  let label;
   if (action === 'complete') {
-    const task = state.tasks.find(t => t.id === id);
-    if (task) logEvent(task.title);
+    if (task) {
+      logEvent(task.title);
+      label = `Сделано: ${task.title}`;
+    }
   } else if (action === 'drop-task') {
     state.tasks = state.tasks.filter(t => t.id !== id);
+    if (task) label = `Удалена задача: ${task.title}`;
+  } else if (action === 'redo') {
+    if (event) {
+      logEvent(event.title);
+      label = `Сделано: ${event.title}`;
+    }
   } else if (action === 'drop-event') {
     state.events = state.events.filter(ev => ev.id !== id);
+    if (event) label = `Удалена запись: ${event.title}`;
   } else if (action === 'repeat') {
     editing = id;
+    adding = false;
   } else if (action === 'cancel') {
     editing = null;
+  } else if (action === 'add-task') {
+    adding = true;
+    editing = null;
+  } else if (action === 'cancel-task') {
+    adding = false;
   }
-  commit();
+  commit(label);
+});
+
+document.getElementById('lists').addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !e.target.closest('.new-task')) return;
+  adding = false;
+  render();
 });
 
 document.getElementById('lists').addEventListener('submit', e => {
   e.preventDefault();
+  if (e.target.classList.contains('new-task')) {
+    const title = e.target.querySelector('input').value.trim();
+    if (!title) return;
+    addTask(title);
+    adding = false;
+    commit(`Новая задача: ${title}`);
+    return;
+  }
   const event = state.events.find(ev => ev.id === e.target.dataset.id);
   const every = parseInt(e.target.querySelector('input').value, 10);
   if (!event || !(every >= 1)) return;
   makeRegular(event.title, every);
   editing = null;
-  commit();
+  commit(`Регулярно: ${event.title}, каждые ${every} дн.`);
 });
 
 // Fallback for browsers that ignore interactive-widget: lift the bar above the keyboard,
@@ -364,7 +482,7 @@ if (window.visualViewport) {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && editing === null) render();
+  if (!document.hidden && editing === null && !adding) render();
 });
 
 render();
