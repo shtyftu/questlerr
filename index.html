@@ -70,6 +70,10 @@
     min-height: 44px;
     border-bottom: 1px solid var(--line);
   }
+  #events li { border-bottom: 0; border-top: 1px solid var(--line); }
+  #events li.day { border-top: 0; min-height: 0; gap: 10px; font-size: 12px; line-height: 1; color: var(--muted); }
+  #events li.day::before, #events li.day::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
+  #events li.day + li { border-top: 0; }
   button, input {
     font: inherit;
     color: inherit;
@@ -94,7 +98,7 @@
   .mark { flex: none; color: var(--muted); }
   .icon { flex: none; width: 40px; height: 44px; color: var(--muted); font-size: 18px; }
   .icon:hover, .icon:focus-visible { color: var(--fg); }
-  .later .title { color: var(--muted); }
+  .later .title, .later-toggle .title { color: var(--muted); }
   .overdue .meta { color: var(--accent); }
   .every { flex: none; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
   .every input {
@@ -161,6 +165,7 @@ let { undo: undoStack, redo: redoStack } = loadHistory();
 let notice = undoStack.length ? undoStack[undoStack.length - 1].label : '';
 let editing = null;
 let adding = false;
+let laterOpen = false;
 
 function load() {
   try {
@@ -293,9 +298,8 @@ function dueLabel(task, due) {
   return `↻ ${task.every} дн. · ${when}`;
 }
 
-function agoLabel(at) {
-  const days = daysBetween(new Date(at), new Date());
-  return days <= 0 ? 'сегодня' : days === 1 ? 'вчера' : `${days} дн. назад`;
+function timeLabel(at) {
+  return new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 }
 
 function taskRow({ task, due }) {
@@ -320,10 +324,16 @@ function eventRow(event) {
   const task = taskOf(event.title);
   const li = el('li', null, title);
   if (!task || !task.every) li.append(iconButton('repeat', event.id, '↻', 'Сделать регулярным'));
-  li.append(el('span', { className: 'meta' }, agoLabel(event.at)),
+  li.append(el('span', { className: 'meta' }, timeLabel(event.at)),
     iconButton('redo', event.id, '✓', 'Сделано ещё раз'),
     iconButton('drop-event', event.id, '×', 'Удалить запись'));
   return li;
+}
+
+function dayRow(date) {
+  const options = { day: 'numeric', month: 'long' };
+  if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
+  return el('li', { className: 'day' }, date.toLocaleDateString('ru-RU', options));
 }
 
 function newTaskRow() {
@@ -334,6 +344,13 @@ function newTaskRow() {
     el('button', { className: 'icon', type: 'submit', title: 'Добавить', ariaLabel: 'Добавить' }, '✓'),
     iconButton('cancel-task', '', '×', 'Отмена'));
   return el('li', null, form);
+}
+
+function laterToggleRow(count) {
+  const row = el('button', { className: 'row', type: 'button', ariaExpanded: String(laterOpen), dataset: { action: 'toggle-later' } },
+    el('span', { className: 'mark' }, laterOpen ? '▾' : '▸'),
+    el('span', { className: 'title' }, `Неактивные (${count})`));
+  return el('li', { className: 'later-toggle' }, row);
 }
 
 function taskOrder(due, task) {
@@ -349,10 +366,24 @@ function render() {
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
     .slice(0, JOURNAL_LIMIT);
 
-  const taskRows = tasks.map(taskRow);
+  const activeTasks = tasks.filter(t => t.due <= 0);
+  const laterTasks = tasks.filter(t => t.due > 0);
+  const taskRows = activeTasks.map(taskRow);
+  if (laterTasks.length) {
+    taskRows.push(laterToggleRow(laterTasks.length));
+    if (laterOpen) taskRows.push(...laterTasks.map(taskRow));
+  }
   if (adding) taskRows.unshift(newTaskRow());
   document.getElementById('tasks').replaceChildren(...taskRows);
-  document.getElementById('events').replaceChildren(...events.map(eventRow));
+  const eventRows = [];
+  let lastDay = null;
+  for (const event of events) {
+    const day = new Date(event.at).toDateString();
+    if (day !== lastDay) eventRows.push(dayRow(new Date(event.at)));
+    lastDay = day;
+    eventRows.push(eventRow(event));
+  }
+  document.getElementById('events').replaceChildren(...eventRows);
   document.getElementById('events-head').hidden = !events.length;
   document.getElementById('empty').hidden = tasks.length > 0 || events.length > 0;
 
@@ -440,6 +471,8 @@ document.getElementById('lists').addEventListener('click', e => {
     editing = null;
   } else if (action === 'cancel-task') {
     adding = false;
+  } else if (action === 'toggle-later') {
+    laterOpen = !laterOpen;
   }
   commit(label);
 });
