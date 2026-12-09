@@ -98,6 +98,7 @@
   .mark { flex: none; color: var(--muted); }
   .icon { flex: none; width: 40px; height: 44px; color: var(--muted); font-size: 18px; }
   .icon:hover, .icon:focus-visible { color: var(--fg); }
+  .icon.pin.on { color: var(--fg); }
   .later .title, .later-toggle .title { color: var(--muted); }
   .overdue .meta { color: var(--accent); }
   .every { flex: none; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
@@ -267,6 +268,7 @@ function logEvent(title) {
   state.events.push({ id: uid(), title: title.trim(), at: new Date().toISOString() });
   const task = taskOf(title);
   if (task && !task.every) state.tasks = state.tasks.filter(t => t !== task);
+  else if (task) task.pinned = false;
 }
 
 function addTask(title) {
@@ -307,8 +309,12 @@ function taskRow({ task, due }) {
     el('span', { className: 'mark' }, '○'),
     el('span', { className: 'title' }, task.title),
     el('span', { className: 'meta' }, dueLabel(task, due)));
-  const cls = due > 0 ? 'later' : due < 0 ? 'overdue' : '';
-  return el('li', { className: cls }, row, iconButton('drop-task', task.id, '×', 'Удалить задачу'));
+  const cls = task.pinned ? '' : due > 0 ? 'later' : due < 0 ? 'overdue' : '';
+  const pin = iconButton('pin', task.id, task.pinned ? '★' : '☆', task.pinned ? 'Снять приоритет' : 'Поднять приоритет');
+  pin.classList.toggle('pin', true);
+  pin.classList.toggle('on', Boolean(task.pinned));
+  pin.ariaPressed = String(Boolean(task.pinned));
+  return el('li', { className: cls }, row, pin, iconButton('drop-task', task.id, '×', 'Удалить задачу'));
 }
 
 function eventRow(event) {
@@ -354,7 +360,7 @@ function laterToggleRow(count) {
 }
 
 function taskOrder(due, task) {
-  return due > 0 ? 2 : task.every ? 0 : 1;
+  return task.pinned ? -1 : due > 0 ? 2 : task.every ? 0 : 1;
 }
 
 function render() {
@@ -366,8 +372,8 @@ function render() {
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
     .slice(0, JOURNAL_LIMIT);
 
-  const activeTasks = tasks.filter(t => t.due <= 0);
-  const laterTasks = tasks.filter(t => t.due > 0);
+  const activeTasks = tasks.filter(t => t.due <= 0 || t.task.pinned);
+  const laterTasks = tasks.filter(t => t.due > 0 && !t.task.pinned);
   const taskRows = activeTasks.map(taskRow);
   if (laterTasks.length) {
     taskRows.push(laterToggleRow(laterTasks.length));
@@ -449,6 +455,11 @@ document.getElementById('lists').addEventListener('click', e => {
     if (task) {
       logEvent(task.title);
       label = `Сделано: ${task.title}`;
+    }
+  } else if (action === 'pin') {
+    if (task) {
+      task.pinned = !task.pinned;
+      label = `${task.pinned ? 'Приоритет поднят' : 'Приоритет снят'}: ${task.title}`;
     }
   } else if (action === 'drop-task') {
     state.tasks = state.tasks.filter(t => t.id !== id);
