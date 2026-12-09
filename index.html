@@ -137,7 +137,7 @@
 <main id="lists">
   <h2 id="tasks-head">ЗАДАЧИ<button class="icon" type="button" id="add-task" data-action="add-task" title="Новая задача" aria-label="Новая задача">+</button></h2>
   <ul id="tasks"></ul>
-  <h2 id="events-head">ЖУРНАЛ</h2>
+  <h2 id="events-head" data-key="events-head">ЖУРНАЛ</h2>
   <ul id="events"></ul>
   <p id="empty">Запишите, что вы сделали</p>
 </main>
@@ -376,7 +376,9 @@ function taskOrder(due, task) {
 
 function rowRects() {
   const rects = new Map();
-  for (const li of document.querySelectorAll('#lists li[data-key]')) rects.set(li.dataset.key, li.getBoundingClientRect());
+  for (const row of document.querySelectorAll('#lists [data-key]')) {
+    if (!row.hidden) rects.set(row.dataset.key, row.getBoundingClientRect());
+  }
   return rects;
 }
 
@@ -405,7 +407,7 @@ function animateRows(before) {
   const landing = flight;
   flight = null;
   if (!painted || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  for (const li of document.querySelectorAll('#lists li[data-key]')) {
+  for (const li of document.querySelectorAll('#lists [data-key]')) {
     const from = before.get(li.dataset.key);
     if (landing && li.dataset.key === landing.id) {
       fly(li, landing.from);
