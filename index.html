@@ -130,6 +130,7 @@
   #title::placeholder { color: var(--muted); }
   #entry .icon { font-size: 20px; }
   #entry .icon[type=submit] { color: var(--fg); }
+  .ghost { position: absolute; z-index: 10; margin: 0; pointer-events: none; will-change: transform; }
 </style>
 </head>
 <body>
@@ -159,6 +160,9 @@ const JOURNAL_LIMIT = 50;
 const DEFAULT_EVERY = 7;
 const HISTORY_KEY = 'questlerr-history';
 const HISTORY_LIMIT = 100;
+const MOVE_MS = 320;
+const FLY_MS = 480;
+const EASING = 'cubic-bezier(.2, .8, .2, 1)';
 
 let state = load();
 let saved = JSON.stringify(state);
@@ -167,6 +171,8 @@ let notice = undoStack.length ? undoStack[undoStack.length - 1].label : '';
 let editing = null;
 let adding = false;
 let laterOpen = false;
+let flight = null;
+let painted = false;
 
 function load() {
   try {
@@ -265,14 +271,19 @@ function suggestEvery(title) {
 }
 
 function logEvent(title) {
-  state.events.push({ id: uid(), title: title.trim(), at: new Date().toISOString() });
+  const id = uid();
+  state.events.push({ id, title: title.trim(), at: new Date().toISOString() });
   const task = taskOf(title);
   if (task && !task.every) state.tasks = state.tasks.filter(t => t !== task);
   else if (task) task.pinned = false;
+  return id;
 }
 
 function addTask(title) {
-  if (!taskOf(title)) state.tasks.push({ id: uid(), title: title.trim(), every: null });
+  if (taskOf(title)) return null;
+  const id = uid();
+  state.tasks.push({ id, title: title.trim(), every: null });
+  return id;
 }
 
 function makeRegular(title, every) {
@@ -314,7 +325,7 @@ function taskRow({ task, due }) {
   pin.classList.toggle('pin', true);
   pin.classList.toggle('on', Boolean(task.pinned));
   pin.ariaPressed = String(Boolean(task.pinned));
-  return el('li', { className: cls }, row, pin, iconButton('drop-task', task.id, '×', 'Удалить задачу'));
+  return el('li', { className: cls, dataset: { key: task.id } }, row, pin, iconButton('drop-task', task.id, '×', 'Удалить задачу'));
 }
 
 function eventRow(event) {
@@ -325,10 +336,10 @@ function eventRow(event) {
       'каждые', input, 'дн.',
       el('button', { className: 'icon', type: 'submit', title: 'Сохранить', ariaLabel: 'Сохранить' }, '✓'),
       iconButton('cancel', event.id, '×', 'Отмена'));
-    return el('li', null, title, form);
+    return el('li', { dataset: { key: event.id } }, title, form);
   }
   const task = taskOf(event.title);
-  const li = el('li', null, title);
+  const li = el('li', { dataset: { key: event.id } }, title);
   if (!task || !task.every) li.append(iconButton('repeat', event.id, '↻', 'Сделать регулярным'));
   li.append(el('span', { className: 'meta' }, timeLabel(event.at)),
     iconButton('redo', event.id, '✓', 'Сделано ещё раз'),
@@ -339,7 +350,7 @@ function eventRow(event) {
 function dayRow(date) {
   const options = { day: 'numeric', month: 'long' };
   if (date.getFullYear() !== new Date().getFullYear()) options.year = 'numeric';
-  return el('li', { className: 'day' }, date.toLocaleDateString('ru-RU', options));
+  return el('li', { className: 'day', dataset: { key: `day:${date.toDateString()}` } }, date.toLocaleDateString('ru-RU', options));
 }
 
 function newTaskRow() {
@@ -356,14 +367,63 @@ function laterToggleRow(count) {
   const row = el('button', { className: 'row', type: 'button', ariaExpanded: String(laterOpen), dataset: { action: 'toggle-later' } },
     el('span', { className: 'mark' }, laterOpen ? '▾' : '▸'),
     el('span', { className: 'title' }, `Неактивные (${count})`));
-  return el('li', { className: 'later-toggle' }, row);
+  return el('li', { className: 'later-toggle', dataset: { key: 'later-toggle' } }, row);
 }
 
 function taskOrder(due, task) {
   return task.pinned ? -1 : due > 0 ? 2 : task.every ? 0 : 1;
 }
 
+function rowRects() {
+  const rects = new Map();
+  for (const li of document.querySelectorAll('#lists li[data-key]')) rects.set(li.dataset.key, li.getBoundingClientRect());
+  return rects;
+}
+
+function fly(li, from) {
+  const title = li.querySelector('.title');
+  const to = title.getBoundingClientRect();
+  const ghost = el('div', { className: 'title ghost' }, title.textContent);
+  Object.assign(ghost.style, {
+    left: `${to.left + scrollX}px`,
+    top: `${to.top + scrollY}px`,
+    width: `${to.width}px`,
+    color: getComputedStyle(title).color
+  });
+  document.body.append(ghost);
+  const dx = from.left - to.left;
+  const dy = from.top + from.height / 2 - to.top - to.height / 2;
+  const timing = { duration: FLY_MS, easing: EASING };
+  li.animate({ opacity: [0, 1] }, timing);
+  // The real text stays hidden until the flying copy lands on it.
+  title.animate({ opacity: [0, 0] }, timing);
+  const move = ghost.animate({ transform: [`translate(${dx}px, ${dy}px)`, 'none'] }, timing);
+  move.onfinish = move.oncancel = () => ghost.remove();
+}
+
+function animateRows(before) {
+  const landing = flight;
+  flight = null;
+  if (!painted || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const li of document.querySelectorAll('#lists li[data-key]')) {
+    const from = before.get(li.dataset.key);
+    if (landing && li.dataset.key === landing.id) {
+      fly(li, landing.from);
+    } else if (!from) {
+      li.animate({ opacity: [0, 1] }, { duration: MOVE_MS, easing: 'ease-out' });
+    } else {
+      const dy = from.top - li.getBoundingClientRect().top;
+      if (Math.abs(dy) >= 1) li.animate({ transform: [`translateY(${dy}px)`, 'none'] }, { duration: MOVE_MS, easing: EASING });
+    }
+  }
+}
+
+function titleRect(node) {
+  return node.closest('li').querySelector('.title').getBoundingClientRect();
+}
+
 function render() {
+  const before = rowRects();
   const tasks = state.tasks
     .map(task => ({ task, due: dueInDays(task) }))
     .sort((a, b) => taskOrder(a.due, a.task) - taskOrder(b.due, b.task) || a.due - b.due);
@@ -401,6 +461,9 @@ function render() {
   document.getElementById('undo').disabled = !undoStack.length;
   document.getElementById('redo').disabled = !redoStack.length;
 
+  animateRows(before);
+  painted = true;
+
   const openInput = document.querySelector('.new-task input, .every input');
   if (openInput) {
     openInput.focus();
@@ -432,7 +495,7 @@ document.getElementById('entry').addEventListener('submit', e => {
   e.preventDefault();
   const title = takeTitle();
   if (!title) return;
-  logEvent(title);
+  flight = { id: logEvent(title), from: document.getElementById('title').getBoundingClientRect() };
   commit(`Сделано: ${title}`);
 });
 
@@ -453,7 +516,7 @@ document.getElementById('lists').addEventListener('click', e => {
   let label;
   if (action === 'complete') {
     if (task) {
-      logEvent(task.title);
+      flight = { id: logEvent(task.title), from: titleRect(button) };
       label = `Сделано: ${task.title}`;
     }
   } else if (action === 'pin') {
@@ -466,7 +529,7 @@ document.getElementById('lists').addEventListener('click', e => {
     if (task) label = `Удалена задача: ${task.title}`;
   } else if (action === 'redo') {
     if (event) {
-      logEvent(event.title);
+      flight = { id: logEvent(event.title), from: titleRect(button) };
       label = `Сделано: ${event.title}`;
     }
   } else if (action === 'drop-event') {
@@ -499,7 +562,8 @@ document.getElementById('lists').addEventListener('submit', e => {
   if (e.target.classList.contains('new-task')) {
     const title = e.target.querySelector('input').value.trim();
     if (!title) return;
-    addTask(title);
+    const id = addTask(title);
+    if (id) flight = { id, from: e.target.querySelector('input').getBoundingClientRect() };
     adding = false;
     commit(`Новая задача: ${title}`);
     return;
